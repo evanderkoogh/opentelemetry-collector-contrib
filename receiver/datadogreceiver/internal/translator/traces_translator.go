@@ -103,11 +103,20 @@ func upsertHeadersAttributes(req *http.Request, attrs pcommon.Map) {
 	}
 	if ddTracerLang := req.Header.Get(header.Lang); ddTracerLang != "" {
 		otelLang := ddTracerLang
-		if ddTracerLang == ".NET" {
+		if ddTracerLang == dotNetLanguage {
 			otelLang = "dotnet"
 		}
 		attrs.PutStr(string(conventions.TelemetrySDKLanguageKey), otelLang)
 	}
+}
+
+// tracerLanguage returns the language of the tracer. The Lang header decides, like it does for the SDK language in
+// upsertHeadersAttributes, and the language of the payload is the fallback.
+func tracerLanguage(payloadLang string, req *http.Request) string {
+	if lang := req.Header.Get(header.Lang); lang != "" {
+		return lang
+	}
+	return payloadLang
 }
 
 // traceID64to128 reconstructs the 128 bits TraceID, if available or cached.
@@ -303,6 +312,8 @@ func ToTraces(logger *zap.Logger, payload *pb.TracerPayload, req *http.Request, 
 
 	upsertHeadersAttributes(req, sharedAttributes)
 
+	lang := tracerLanguage(payload.LanguageName, req)
+
 	// Creating a map of service spans to slices
 	// since the expectation is that `service.name`
 	// is added as a resource attribute in most systems
@@ -374,7 +385,7 @@ func ToTraces(logger *zap.Logger, payload *pb.TracerPayload, req *http.Request, 
 			newSpan.Attributes().PutStr(attributeDatadogSpanID, strconv.FormatUint(span.SpanID, 10))
 			newSpan.Attributes().PutStr(attributeDatadogTraceID, strconv.FormatUint(span.TraceID, 10))
 			for k, v := range span.GetMeta() {
-				if k = translateDatadogKeyToOTel(k); k != "" {
+				if k = translateSpanTagToOTel(lang, k); k != "" {
 					newSpan.Attributes().PutStr(k, v)
 				}
 			}

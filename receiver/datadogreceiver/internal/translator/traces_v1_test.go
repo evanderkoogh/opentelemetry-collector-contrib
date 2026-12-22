@@ -257,3 +257,31 @@ func TestToTracesV1ChunkFields(t *testing.T) {
 		})
 	}
 }
+
+func TestToTracesV1ErrorTags(t *testing.T) {
+	for name, tc := range tracerErrorTagCases {
+		t.Run(name, func(t *testing.T) {
+			strs := idx.NewStringTable()
+			attrs := map[uint32]*idx.AnyValue{}
+			for k, v := range tc.tags {
+				attrs[strs.Add(k)] = &idx.AnyValue{Value: &idx.AnyValue_StringValueRef{StringValueRef: strs.Add(v)}}
+			}
+			span := &idx.Span{ServiceRef: strs.Add("svc"), SpanID: 1, Error: true, Attributes: attrs}
+			payload := v1PayloadWithSpan(span, strs)
+			payload.SetLanguageName(tc.lang)
+
+			traces, err := ToTracesV1(zap.NewNop(), payload, &http.Request{Header: http.Header{}})
+			require.NoError(t, err)
+
+			got := traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes().AsRaw()
+			for k, v := range tc.want {
+				assert.Equal(t, v, got[k], k)
+			}
+			for k := range tc.tags {
+				if _, kept := tc.want[k]; !kept {
+					assert.NotContains(t, got, k, "the tracer key is renamed")
+				}
+			}
+		})
+	}
+}
