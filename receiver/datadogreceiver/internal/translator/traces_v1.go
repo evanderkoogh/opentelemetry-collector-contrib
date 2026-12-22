@@ -49,8 +49,10 @@ func ToTracesV1(logger *zap.Logger, payload *idx.InternalTracerPayload, req *htt
 			sharedAttributes.PutStr(k, v)
 		}
 	}
-	putV1Attributes(sharedAttributes, payload.Attributes, strs, true)
+	putV1Attributes(sharedAttributes, payload.Attributes, strs, translateDatadogKeyToOTel)
 	upsertHeadersAttributes(req, sharedAttributes)
+	lang := tracerLanguage(payload.LanguageName(), req)
+	translateSpanTag := func(k string) string { return translateSpanTagToOTel(lang, k) }
 
 	// service.name is a resource attribute, so spans are grouped by service.
 	groupByService := make(map[string]ptrace.SpanSlice)
@@ -67,7 +69,7 @@ func ToTracesV1(logger *zap.Logger, payload *idx.InternalTracerPayload, req *htt
 				slice = ptrace.NewSpanSlice()
 				groupByService[service] = slice
 			}
-			spanToOTelV1(logger, slice.AppendEmpty(), span, chunk, traceID, strs)
+			spanToOTelV1(logger, slice.AppendEmpty(), span, chunk, traceID, strs, translateSpanTag)
 		}
 	}
 
@@ -87,7 +89,7 @@ func ToTracesV1(logger *zap.Logger, payload *idx.InternalTracerPayload, req *htt
 }
 
 // spanToOTelV1 fills newSpan from a v1 span of the given chunk. It is the single place that maps a v1 span to a span.
-func spanToOTelV1(logger *zap.Logger, newSpan ptrace.Span, span *idx.InternalSpan, chunk *idx.InternalTraceChunk, traceID pcommon.TraceID, strs *idx.StringTable) {
+func spanToOTelV1(logger *zap.Logger, newSpan ptrace.Span, span *idx.InternalSpan, chunk *idx.InternalTraceChunk, traceID pcommon.TraceID, strs *idx.StringTable, translateKey func(string) string) {
 	newSpan.SetTraceID(traceID)
 	newSpan.SetSpanID(uInt64ToSpanID(span.SpanID()))
 	newSpan.SetParentSpanID(uInt64ToSpanID(span.ParentID()))
@@ -129,8 +131,8 @@ func spanToOTelV1(logger *zap.Logger, newSpan ptrace.Span, span *idx.InternalSpa
 	if mechanism := chunk.SamplingMechanism(); mechanism != 0 {
 		attrs.PutStr("_dd.p.dm", "-"+strconv.FormatUint(uint64(mechanism), 10))
 	}
-	putV1Attributes(attrs, chunk.Attributes, strs, true)
-	putV1Attributes(attrs, span.Attributes(), strs, true)
+	putV1Attributes(attrs, chunk.Attributes, strs, translateKey)
+	putV1Attributes(attrs, span.Attributes(), strs, translateKey)
 
 	_, converted := span.GetAttributeAsString(attributeConvertedV1)
 	switch span.Kind() {
@@ -175,13 +177,13 @@ func spanToOTelV1(logger *zap.Logger, newSpan ptrace.Span, span *idx.InternalSpa
 		link.SetSpanID(uInt64ToSpanID(l.SpanID()))
 		link.TraceState().FromRaw(l.Tracestate())
 		link.SetFlags(l.Flags())
-		putV1Attributes(link.Attributes(), l.Attributes(), strs, false)
+		putV1Attributes(link.Attributes(), l.Attributes(), strs, nil)
 	}
 	for _, e := range span.Events() {
 		event := newSpan.Events().AppendEmpty()
 		event.SetName(e.Name())
 		event.SetTimestamp(pcommon.Timestamp(e.Time()))
-		putV1Attributes(event.Attributes(), e.Attributes(), strs, false)
+		putV1Attributes(event.Attributes(), e.Attributes(), strs, nil)
 	}
 
 	// Tracers send links and events as JSON tags when the agent does not advertise native support in /info,
@@ -238,13 +240,13 @@ func chunkTraceID(chunk *idx.InternalTraceChunk) pcommon.TraceID {
 	return traceID
 }
 
-// putV1Attributes adds v1 attributes to dst with their native types. If translateKeys is set, the Datadog keys are
-// renamed to their OTel equivalent.
-func putV1Attributes(dst pcommon.Map, attrs map[uint32]*idx.AnyValue, strs *idx.StringTable, translateKeys bool) {
+// putV1Attributes adds v1 attributes to dst with their native types. If translateKey is set, it renames the Datadog
+// keys to their OTel equivalent.
+func putV1Attributes(dst pcommon.Map, attrs map[uint32]*idx.AnyValue, strs *idx.StringTable, translateKey func(string) string) {
 	for k, v := range attrs {
 		key := strs.Get(k)
-		if translateKeys {
-			key = translateDatadogKeyToOTel(key)
+		if translateKey != nil {
+			key = translateKey(key)
 		}
 		if key != "" && v != nil {
 			putV1Value(dst.PutEmpty(key), v, strs)

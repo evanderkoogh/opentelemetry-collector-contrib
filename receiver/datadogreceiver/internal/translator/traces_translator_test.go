@@ -1318,3 +1318,90 @@ func TestSetSpanEvents(t *testing.T) {
 		assert.Equal(t, "b", arr.Slice().At(1).Str())
 	})
 }
+
+// tracerErrorTagCases are the error tags of a failed span, per tracer language, and the span attributes they become.
+// The .NET tracer sends the message as error.msg, the other tracers send it as error.message.
+var tracerErrorTagCases = map[string]struct {
+	lang string
+	tags map[string]string
+	want map[string]any
+}{
+	"go": {
+		lang: "go",
+		tags: map[string]string{"error.message": "boom", "error.type": "*errors.errorString", "error.stack": "goroutine 1"},
+		want: map[string]any{"exception.message": "boom", "exception.type": "*errors.errorString", "exception.stacktrace": "goroutine 1"},
+	},
+	"dotnet": {
+		lang: ".NET",
+		tags: map[string]string{"error.msg": "boom", "error.type": "System.Exception", "error.stack": "at Main()"},
+		want: map[string]any{"exception.message": "boom", "exception.type": "System.Exception", "exception.stacktrace": "at Main()"},
+	},
+	"dotnet ignores error.message": {
+		lang: ".NET",
+		tags: map[string]string{"error.msg": "boom", "error.message": "custom"},
+		want: map[string]any{"exception.message": "boom", "error.message": "custom"},
+	},
+	"error.msg is mapped for other languages": {
+		lang: "jvm",
+		tags: map[string]string{"error.msg": "boom"},
+		want: map[string]any{"exception.message": "boom"},
+	},
+	"no language": {
+		lang: "",
+		tags: map[string]string{"error.message": "boom"},
+		want: map[string]any{"exception.message": "boom"},
+	},
+	"error.stacktrace is still mapped": {
+		lang: "python",
+		tags: map[string]string{"error.stacktrace": "Traceback"},
+		want: map[string]any{"exception.stacktrace": "Traceback"},
+	},
+}
+
+func TestToTracesErrorTags(t *testing.T) {
+	for name, tc := range tracerErrorTagCases {
+		t.Run(name, func(t *testing.T) {
+			payload := &pb.TracerPayload{
+				Chunks: traceChunksFromSpans([]pb.Span{{
+					TraceID: 1,
+					SpanID:  2,
+					Service: "svc",
+					Error:   1,
+					Meta:    tc.tags,
+				}}),
+			}
+			req := &http.Request{Header: http.Header{}}
+			req.Header.Set(header.Lang, tc.lang)
+
+			traces, err := ToTraces(zap.NewNop(), payload, req, nil)
+			require.NoError(t, err)
+
+			attrs := traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes().AsRaw()
+			for k, v := range tc.want {
+				assert.Equal(t, v, attrs[k], k)
+			}
+			for k := range tc.tags {
+				if _, kept := tc.want[k]; !kept {
+					assert.NotContains(t, attrs, k, "the tracer key is renamed")
+				}
+			}
+		})
+	}
+
+	t.Run("payload language is used without the header", func(t *testing.T) {
+		payload := &pb.TracerPayload{
+			LanguageName: ".NET",
+			Chunks: traceChunksFromSpans([]pb.Span{{
+				TraceID: 1, SpanID: 2, Service: "svc",
+				Meta: map[string]string{"error.msg": "boom", "error.message": "custom"},
+			}}),
+		}
+
+		traces, err := ToTraces(zap.NewNop(), payload, &http.Request{Header: http.Header{}}, nil)
+		require.NoError(t, err)
+
+		attrs := traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes().AsRaw()
+		assert.Equal(t, "boom", attrs["exception.message"])
+		assert.Equal(t, "custom", attrs["error.message"])
+	})
+}

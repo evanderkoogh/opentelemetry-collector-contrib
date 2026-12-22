@@ -129,6 +129,30 @@ func translateDatadogKeyToOTel(k string) string {
 	return k
 }
 
+// dotNetLanguage is the value of the Datadog-Meta-Lang header (and of the payload language name) that the .NET
+// tracer sends.
+const dotNetLanguage = ".NET"
+
+// translateSpanTagToOTel translates the key of a span tag. On top of translateDatadogKeyToOTel it maps the error
+// tags that tracers set on a failed span to the exception attributes. The tracers do not agree on the name of the
+// message tag: the .NET tracer sends error.msg and the others send error.message, so the tracer language decides
+// if error.message is the exception message. error.msg is mapped for every language by
+// datadogKnownResourceAttributes. This is not part of datadogKnownResourceAttributes because that map is also
+// used for metrics and logs, which do not carry tracer error tags.
+func translateSpanTagToOTel(lang, k string) string {
+	switch k {
+	case "error.stack":
+		return string(conventions.ExceptionStacktraceKey)
+	case "error.type":
+		return string(conventions.ExceptionTypeKey)
+	case "error.message":
+		if lang != dotNetLanguage {
+			return string(conventions.ExceptionMessageKey)
+		}
+	}
+	return translateDatadogKeyToOTel(k)
+}
+
 type StringPool struct {
 	sync.RWMutex
 	pool map[string]string
